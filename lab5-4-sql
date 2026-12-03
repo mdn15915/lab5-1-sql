@@ -1,0 +1,149 @@
+-- Создаем "сырую" таблицу
+CREATE TABLE IF NOT EXISTS raw_financials (
+    company_name VARCHAR(255),
+    report_year INT,
+    revenue DECIMAL(15,2),
+    net_profit DECIMAL(15,2),
+    employees INT,
+    source VARCHAR(100)
+);
+
+-- Загружаем данные из CSV
+LOAD DATA INFILE 'C:/xampp/mysql/data/raw_financials.csv'
+INTO TABLE raw_financials
+FIELDS TERMINATED BY ',' 
+ENCLOSED BY '"'
+LINES TERMINATED BY '\n'
+IGNORE 1 ROWS
+(company_name, report_year, revenue, @v_profit, @v_emp, source)
+SET 
+    net_profit = NULLIF(@v_profit, ''),
+    employees = NULLIF(@v_emp, '');
+
+-- Проверка
+SELECT COUNT(*) FROM raw_financials; -- Должно быть 20
+
+-- 1. Поиск пропусков
+SELECT company_name, report_year 
+FROM raw_financials
+WHERE revenue IS NULL OR net_profit IS NULL OR employees IS NULL;
+
+-- 2. Заполнение пропусков через COALESCE (пример)
+SELECT company_name, 
+       COALESCE(revenue, 0) AS revenue_clean,
+       COALESCE(net_profit, 0) AS profit_clean
+FROM raw_financials;
+
+-- 3. Поиск дубликатов
+SELECT company_name, report_year, COUNT(*) AS cnt
+FROM raw_financials
+GROUP BY company_name, report_year
+HAVING COUNT(*) > 1;
+
+-- Создаем чистую таблицу без дубликатов
+CREATE TABLE IF NOT EXISTS clean_financials AS
+SELECT DISTINCT * FROM raw_financials;
+
+-- Убираем лишние пробелы в названиях
+UPDATE clean_financials 
+SET company_name = TRIM(company_name), 
+    source = TRIM(source);
+
+-- Проверяем, что дубликат удален
+SELECT COUNT(*) FROM clean_financials; -- Должно быть 19
+
+-- Демонстрация функции CONVERT
+SELECT company_name, CONVERT(report_year, CHAR) AS year_str 
+FROM clean_financials LIMIT 3;
+
+-- Демонстрация REPLACE
+SELECT CAST(REPLACE('45,000.50', ',', '') AS DECIMAL(15,2)) AS fixed_number;
+
+-- Демонстрация STR_TO_DATE (создание даты из строки)
+SELECT STR_TO_DATE('2023-12-31', '%Y-%m-%d') AS real_date;
+
+-- Ищем аномалию
+SELECT * FROM clean_financials WHERE revenue > 500000;
+
+-- Очищаем выброс
+UPDATE clean_financials 
+SET revenue = NULL 
+WHERE revenue > 500000;
+
+-- Базовые статистики
+SELECT 
+    COUNT(revenue) AS count_values,
+    ROUND(AVG(revenue), 2) AS avg_revenue,
+    ROUND(STDDEV(revenue), 2) AS std_deviation,
+    MIN(revenue) AS min_revenue,
+    MAX(revenue) AS max_revenue
+FROM clean_financials
+WHERE revenue IS NOT NULL;
+
+-- Мода
+SELECT revenue, COUNT(*) AS frequency
+FROM clean_financials
+WHERE revenue IS NOT NULL
+GROUP BY revenue
+ORDER BY frequency DESC
+LIMIT 1;
+
+-- Медиана (через оконную функцию, работает в MariaDB 10.3+)
+SELECT DISTINCT
+    PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY revenue) OVER () AS median_revenue
+FROM clean_financials
+WHERE revenue IS NOT NULL;
+
+-- Ранжируем компании по выручке за 2023 год
+SELECT 
+    company_name, 
+    revenue,
+    DENSE_RANK() OVER (ORDER BY revenue DESC) AS revenue_rank
+FROM clean_financials
+WHERE report_year = 2023 AND revenue IS NOT NULL;
+
+-- Разбиваем на 4 группы (квартили) по выручке
+SELECT 
+    company_name, 
+    revenue,
+    NTILE(4) OVER (ORDER BY revenue DESC) AS quartile_group
+FROM clean_financials
+WHERE revenue IS NOT NULL;
+
+-- Сравниваем выручку с предыдущим годом
+SELECT 
+    company_name, 
+    report_year, 
+    revenue,
+    LAG(revenue) OVER (PARTITION BY company_name ORDER BY report_year) AS prev_year_revenue,
+    revenue - LAG(revenue) OVER (PARTITION BY company_name ORDER BY report_year) AS growth_absolute
+FROM clean_financials
+WHERE revenue IS NOT NULL
+ORDER BY company_name, report_year;
+
+-- Скользящее среднее за 3 года (предыдущий, текущий, следующий)
+SELECT 
+    company_name, 
+    report_year, 
+    revenue,
+    ROUND(AVG(revenue) OVER (
+        PARTITION BY company_name 
+        ORDER BY report_year 
+        ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+    ), 2) AS moving_avg_3y
+FROM clean_financials
+WHERE revenue IS NOT NULL
+ORDER BY company_name, report_year;
+
+-- Накопительная сумма
+SELECT 
+    company_name, 
+    report_year, 
+    revenue,
+    SUM(revenue) OVER (
+        PARTITION BY company_name 
+        ORDER BY report_year 
+        ROWS UNBOUNDED PRECEDING
+    ) AS cumulative_revenue
+FROM clean_financials
+WHERE revenue IS NOT NULL;
