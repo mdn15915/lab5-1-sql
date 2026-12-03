@@ -1,0 +1,456 @@
+DELIMITER $$
+--
+-- Процедуры
+--
+CREATE DEFINER=`root`@`localhost` PROCEDURE `AddAuditLog` (IN `p_action` VARCHAR(255))   BEGIN
+    INSERT INTO audit_log (action_name, log_date) 
+    VALUES (p_action, NOW());
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `BackupDigitalMaturity` ()   BEGIN
+    -- 1. Объявляем переменные для чтения строк из курсора
+    DECLARE v_company_id VARCHAR(8);
+    DECLARE v_report_year INT;
+    DECLARE v_criterion_id VARCHAR(2);
+    DECLARE v_score INT;
+    
+    -- 2. Объявляем переменную-флаг для завершения цикла
+    DECLARE done INT DEFAULT FALSE;
+    
+    -- 3. Объявляем сам курсор (запрос, который он будет выполнять)
+    DECLARE cur CURSOR FOR 
+        SELECT company_id, report_year, criterion_id, score 
+        FROM digital_maturity;
+        
+    -- 4. Объявляем обработчик, который ловит окончание данных в курсоре
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
+    
+    -- 5. Открываем курсор
+    OPEN cur;
+    
+    -- 6. Начинаем цикл чтения
+    read_loop: LOOP
+        -- Берем одну строку из курсора и раскладываем по переменным
+        FETCH cur INTO v_company_id, v_report_year, v_criterion_id, v_score;
+        
+        -- Если данных больше нет, выходим из цикла
+        IF done THEN
+            LEAVE read_loop;
+        END IF;
+        
+        -- Вставляем данные в архивную таблицу
+        INSERT INTO digital_maturity_backup 
+        VALUES (v_company_id, v_report_year, v_criterion_id, v_score, NOW());
+    END LOOP;
+    
+    -- 7. Закрываем курсор
+    CLOSE cur;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `GetFinancialStats` (IN `p_year` INT)   BEGIN
+    DECLARE v_avg DECIMAL(15,2);
+    DECLARE v_sum DECIMAL(15,2);
+    DECLARE v_max DECIMAL(15,2);
+    DECLARE v_min DECIMAL(15,2);
+
+    SELECT AVG(revenue), SUM(revenue), MAX(revenue), MIN(revenue) 
+    INTO v_avg, v_sum, v_max, v_min
+    FROM financial_indicators
+    WHERE report_year = p_year;
+
+    SELECT v_avg AS avg_revenue, v_sum AS total_revenue, 
+           v_max AS max_revenue, v_min AS min_revenue;
+END$$
+
+--
+-- Функции
+--
+CREATE DEFINER=`root`@`localhost` FUNCTION `CountCompaniesByStatus` (`p_status` VARCHAR(20)) RETURNS INT(11) DETERMINISTIC READS SQL DATA BEGIN
+    DECLARE v_count INT;
+    SELECT COUNT(*) INTO v_count 
+    FROM companies 
+    WHERE status = p_status;
+    RETURN v_count;
+END$$
+
+CREATE DEFINER=`root`@`localhost` FUNCTION `GetMaxRevenue` (`p_year` INT) RETURNS DECIMAL(15,2) DETERMINISTIC READS SQL DATA BEGIN
+    DECLARE v_max DECIMAL(15,2);
+    SELECT MAX(revenue) INTO v_max 
+    FROM financial_indicators 
+    WHERE report_year = p_year;
+    RETURN v_max;
+END$$
+
+DELIMITER ;
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `audit_log`
+--
+
+CREATE TABLE `audit_log` (
+  `log_id` int(11) NOT NULL,
+  `action_name` varchar(255) NOT NULL,
+  `log_date` datetime NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `audit_log`
+--
+
+INSERT INTO `audit_log` (`log_id`, `action_name`, `log_date`) VALUES
+(1, 'Тестовая запись', '2026-11-20 14:35:48'),
+(2, 'Тестовая запись', '2026-11-20 14:48:33');
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `companies`
+--
+
+CREATE TABLE `companies` (
+  `company_id` varchar(8) NOT NULL,
+  `company_name` varchar(255) NOT NULL,
+  `legal_form` varchar(20) NOT NULL,
+  `foundation_year` int(11) NOT NULL CHECK (`foundation_year` >= 1900 and `foundation_year` <= 2026),
+  `employees_count` int(11) NOT NULL CHECK (`employees_count` >= 0),
+  `industry_id` varchar(2) DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `status` varchar(20) DEFAULT 'active'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `companies`
+--
+
+INSERT INTO `companies` (`company_id`, `company_name`, `legal_form`, `foundation_year`, `employees_count`, `industry_id`, `notes`, `status`) VALUES
+('00000001', 'Биокад', 'ПАО', 2001, 2500, '21', 'Лидер рынка', 'active'),
+('00000002', 'Р-Фарм', 'АО', 2001, 3000, '21', NULL, 'active'),
+('00000003', 'Артген биотех', 'ООО', 2010, 150, '72', NULL, 'startup');
+
+--
+-- Триггеры `companies`
+--
+DELIMITER $$
+CREATE TRIGGER `after_company_insert` AFTER INSERT ON `companies` FOR EACH ROW BEGIN
+    INSERT INTO audit_log (action_name, log_date) 
+    VALUES (CONCAT('Добавлена новая компания: ', NEW.company_name), NOW());
+END
+$$
+DELIMITER ;
+DELIMITER $$
+CREATE TRIGGER `before_company_delete` BEFORE DELETE ON `companies` FOR EACH ROW BEGIN
+    INSERT INTO audit_log (action_name, log_date) 
+    VALUES (CONCAT('Удалена компания: ', OLD.company_name), NOW());
+END
+$$
+DELIMITER ;
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `criteria`
+--
+
+CREATE TABLE `criteria` (
+  `criterion_id` varchar(2) NOT NULL,
+  `criterion_name` varchar(255) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `criteria`
+--
+
+INSERT INTO `criteria` (`criterion_id`, `criterion_name`) VALUES
+('K1', 'Интеграция данных'),
+('K2', 'Автоматизация и контроль'),
+('K3', 'Управление качеством'),
+('K4', 'Цифровые инструменты в R&D'),
+('K5', 'ИТ-инфраструктура'),
+('K6', 'Цепочка поставок'),
+('K7', 'Культура цифровизации');
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `data_sources`
+--
+
+CREATE TABLE `data_sources` (
+  `company_id` varchar(8) NOT NULL,
+  `report_year` int(11) NOT NULL,
+  `source_id` varchar(3) NOT NULL,
+  `access_date` date NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `data_sources`
+--
+
+INSERT INTO `data_sources` (`company_id`, `report_year`, `source_id`, `access_date`) VALUES
+('00000001', 2023, 'S01', '2024-03-01'),
+('00000002', 2023, 'S02', '2024-03-02'),
+('00000003', 2023, 'S03', '2024-03-03');
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `digital_maturity`
+--
+
+CREATE TABLE `digital_maturity` (
+  `company_id` varchar(8) NOT NULL,
+  `report_year` int(11) NOT NULL,
+  `criterion_id` varchar(2) NOT NULL,
+  `score` int(11) NOT NULL CHECK (`score` between 1 and 3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `digital_maturity`
+--
+
+INSERT INTO `digital_maturity` (`company_id`, `report_year`, `criterion_id`, `score`) VALUES
+('00000001', 2023, 'K1', 3),
+('00000001', 2023, 'K2', 3),
+('00000001', 2023, 'K3', 3),
+('00000002', 2023, 'K1', 2),
+('00000002', 2023, 'K2', 2),
+('00000002', 2023, 'K3', 2),
+('00000003', 2023, 'K1', 1),
+('00000003', 2023, 'K2', 1),
+('00000003', 2023, 'K3', 1);
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `digital_maturity_backup`
+--
+
+CREATE TABLE `digital_maturity_backup` (
+  `company_id` varchar(8) NOT NULL,
+  `report_year` int(11) NOT NULL,
+  `criterion_id` varchar(2) NOT NULL,
+  `score` int(11) NOT NULL,
+  `backup_date` datetime NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `financial_indicators`
+--
+
+CREATE TABLE `financial_indicators` (
+  `company_id` varchar(8) NOT NULL,
+  `report_year` int(11) NOT NULL,
+  `revenue` decimal(15,2) NOT NULL CHECK (`revenue` >= 0),
+  `net_profit` decimal(15,2) NOT NULL,
+  `assets` decimal(15,2) NOT NULL CHECK (`assets` >= 0),
+  `ros` decimal(7,2) NOT NULL,
+  `roa` decimal(7,2) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `financial_indicators`
+--
+
+INSERT INTO `financial_indicators` (`company_id`, `report_year`, `revenue`, `net_profit`, `assets`, `ros`, `roa`) VALUES
+('00000001', 2023, 45000.00, 12000.00, 60000.00, 26.67, 20.00),
+('00000002', 2023, 75000.00, 8000.00, 90000.00, 10.67, 8.89),
+('00000003', 2023, 5000.00, -500.00, 10000.00, -10.00, -5.00);
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `industries`
+--
+
+CREATE TABLE `industries` (
+  `industry_id` varchar(2) NOT NULL,
+  `industry_name` varchar(255) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `industries`
+--
+
+INSERT INTO `industries` (`industry_id`, `industry_name`) VALUES
+('21', 'Производство лекарственных препаратов'),
+('72', 'Научные исследования и разработки');
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `integral_indicator`
+--
+
+CREATE TABLE `integral_indicator` (
+  `company_id` varchar(8) NOT NULL,
+  `report_year` int(11) NOT NULL,
+  `dmi` decimal(5,2) NOT NULL CHECK (`dmi` between 0 and 100)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `integral_indicator`
+--
+
+INSERT INTO `integral_indicator` (`company_id`, `report_year`, `dmi`) VALUES
+('00000001', 2023, 90.48),
+('00000002', 2023, 62.50),
+('00000003', 2023, 33.33);
+
+-- --------------------------------------------------------
+
+--
+-- Структура таблицы `sources`
+--
+
+CREATE TABLE `sources` (
+  `source_id` varchar(3) NOT NULL,
+  `source_name` varchar(255) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Дамп данных таблицы `sources`
+--
+
+INSERT INTO `sources` (`source_id`, `source_name`) VALUES
+('S01', 'Rusprofile'),
+('S02', 'Checko'),
+('S03', 'Официальный сайт');
+
+-- --------------------------------------------------------
+
+--
+-- Дублирующая структура для представления `v_company_summary`
+-- (См. Ниже фактическое представление)
+--
+CREATE TABLE `v_company_summary` (
+`company_id` varchar(8)
+,`company_name` varchar(255)
+,`industry_name` varchar(255)
+,`revenue` decimal(15,2)
+,`net_profit` decimal(15,2)
+,`ros` decimal(7,2)
+,`roa` decimal(7,2)
+,`dmi` decimal(5,2)
+);
+
+-- --------------------------------------------------------
+
+--
+-- Структура для представления `v_company_summary`
+--
+DROP TABLE IF EXISTS `v_company_summary`;
+
+CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v_company_summary`  AS SELECT `c`.`company_id` AS `company_id`, `c`.`company_name` AS `company_name`, `i`.`industry_name` AS `industry_name`, `f`.`revenue` AS `revenue`, `f`.`net_profit` AS `net_profit`, `f`.`ros` AS `ros`, `f`.`roa` AS `roa`, `ii`.`dmi` AS `dmi` FROM (((`companies` `c` left join `industries` `i` on(`c`.`industry_id` = `i`.`industry_id`)) left join `financial_indicators` `f` on(`c`.`company_id` = `f`.`company_id` and `f`.`report_year` = 2023)) left join `integral_indicator` `ii` on(`c`.`company_id` = `ii`.`company_id` and `ii`.`report_year` = 2023)) ;
+
+--
+-- Индексы сохранённых таблиц
+--
+
+--
+-- Индексы таблицы `audit_log`
+--
+ALTER TABLE `audit_log`
+  ADD PRIMARY KEY (`log_id`);
+
+--
+-- Индексы таблицы `companies`
+--
+ALTER TABLE `companies`
+  ADD PRIMARY KEY (`company_id`),
+  ADD KEY `idx_companies_industry` (`industry_id`);
+
+--
+-- Индексы таблицы `criteria`
+--
+ALTER TABLE `criteria`
+  ADD PRIMARY KEY (`criterion_id`);
+
+--
+-- Индексы таблицы `data_sources`
+--
+ALTER TABLE `data_sources`
+  ADD PRIMARY KEY (`company_id`,`report_year`,`source_id`),
+  ADD KEY `fk_ds_source` (`source_id`);
+
+--
+-- Индексы таблицы `digital_maturity`
+--
+ALTER TABLE `digital_maturity`
+  ADD PRIMARY KEY (`company_id`,`report_year`,`criterion_id`),
+  ADD KEY `fk_dm_criterion` (`criterion_id`);
+
+--
+-- Индексы таблицы `financial_indicators`
+--
+ALTER TABLE `financial_indicators`
+  ADD PRIMARY KEY (`company_id`,`report_year`),
+  ADD KEY `idx_fin_year` (`report_year`);
+
+--
+-- Индексы таблицы `industries`
+--
+ALTER TABLE `industries`
+  ADD PRIMARY KEY (`industry_id`);
+
+--
+-- Индексы таблицы `integral_indicator`
+--
+ALTER TABLE `integral_indicator`
+  ADD PRIMARY KEY (`company_id`,`report_year`);
+
+--
+-- Индексы таблицы `sources`
+--
+ALTER TABLE `sources`
+  ADD PRIMARY KEY (`source_id`);
+
+--
+-- AUTO_INCREMENT для сохранённых таблиц
+--
+
+--
+-- AUTO_INCREMENT для таблицы `audit_log`
+--
+ALTER TABLE `audit_log`
+  MODIFY `log_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=3;
+
+--
+-- Ограничения внешнего ключа сохраненных таблиц
+--
+
+--
+-- Ограничения внешнего ключа таблицы `companies`
+--
+ALTER TABLE `companies`
+  ADD CONSTRAINT `fk_company_industry` FOREIGN KEY (`industry_id`) REFERENCES `industries` (`industry_id`);
+
+--
+-- Ограничения внешнего ключа таблицы `data_sources`
+--
+ALTER TABLE `data_sources`
+  ADD CONSTRAINT `fk_ds_company` FOREIGN KEY (`company_id`) REFERENCES `companies` (`company_id`) ON DELETE CASCADE,
+  ADD CONSTRAINT `fk_ds_source` FOREIGN KEY (`source_id`) REFERENCES `sources` (`source_id`);
+
+--
+-- Ограничения внешнего ключа таблицы `digital_maturity`
+--
+ALTER TABLE `digital_maturity`
+  ADD CONSTRAINT `fk_dm_company` FOREIGN KEY (`company_id`) REFERENCES `companies` (`company_id`) ON DELETE CASCADE,
+  ADD CONSTRAINT `fk_dm_criterion` FOREIGN KEY (`criterion_id`) REFERENCES `criteria` (`criterion_id`);
+
+--
+-- Ограничения внешнего ключа таблицы `financial_indicators`
+--
+ALTER TABLE `financial_indicators`
+  ADD CONSTRAINT `fk_fin_company` FOREIGN KEY (`company_id`) REFERENCES `companies` (`company_id`) ON DELETE CASCADE;
+
+--
+-- Ограничения внешнего ключа таблицы `integral_indicator`
+--
+ALTER TABLE `integral_indicator`
+  ADD CONSTRAINT `fk_dmi_company` FOREIGN KEY (`company_id`) REFERENCES `companies` (`company_id`) ON DELETE CASCADE;
+COMMIT;
